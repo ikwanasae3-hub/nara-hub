@@ -1,0 +1,258 @@
+-- Egg Treadmill Helper UI (Compact + Floating Toggle)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local PathfindingService = game:GetService("PathfindingService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- ลบ UI เก่าถ้าเคยรันซ้ำ
+if playerGui:FindFirstChild("TreadmillHelperUI") then
+	playerGui.TreadmillHelperUI:Destroy()
+end
+
+local state = {
+	unlockMove = false,
+	autoRun = false,
+	busyWalking = false,
+	savedWalkSpeed = 16,
+	savedJumpPower = 50,
+}
+
+local function getCharacter()
+	return player.Character or player.CharacterAdded:Wait()
+end
+
+-- ค้นหาลู่วิ่งที่ใกล้ตัวละครที่สุด (ปรับคำค้นหาได้ตามชื่อในแมพ)
+local function findNearestTreadmill()
+	local char = getCharacter()
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not root then return nil end
+
+	local bestPart = nil
+	local bestDist = math.huge
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			local n = string.lower(obj.Name)
+			if string.find(n, "treadmill") or string.find(n, "runpad") or string.find(n, "mill") then
+				local dist = (obj.Position - root.Position).Magnitude
+				if dist < bestDist and dist < 250 then
+					bestDist = dist
+					bestPart = obj
+				end
+			end
+		end
+	end
+	return bestPart
+end
+
+-- ฟังก์ชัน 1: ปลดล็อคให้ตัวละครขยับได้ขณะอยู่บนลู่วิ่ง
+local function applyUnlockMove(enabled)
+	local char = getCharacter()
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not hum or not root then return end
+
+	if enabled then
+		state.savedWalkSpeed = hum.WalkSpeed > 0 and hum.WalkSpeed or 16
+		state.savedJumpPower = hum.UseJumpPower and (hum.JumpPower > 0 and hum.JumpPower or 50) or 50
+
+		root.Anchored = false
+		hum.PlatformStand = false
+		hum.Sit = false
+		hum:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+		hum.WalkSpeed = math.max(state.savedWalkSpeed, 16)
+		if hum.UseJumpPower then
+			hum.JumpPower = math.max(state.savedJumpPower, 50)
+		end
+	else
+		hum:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+	end
+end
+
+-- เดินธรรมดา + เลี้ยวอัตโนมัติ (Pathfinding) ไปตรงกลางลู่วิ่ง
+local function walkToTreadmillCenter()
+	if state.busyWalking then return end
+	state.busyWalking = true
+
+	local char = getCharacter()
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local root = char:FindFirstChild("HumanoidRootPart")
+	local target = findNearestTreadmill()
+
+	if hum and root and target then
+		local goalPos = target.Position + Vector3.new(0, target.Size.Y * 0.5 + 2.5, 0)
+		local path = PathfindingService:CreatePath({
+			AgentRadius = 2,
+			AgentHeight = 5,
+			AgentCanJump = true,
+		})
+
+		local ok = pcall(function()
+			path:ComputeAsync(root.Position, goalPos)
+		end)
+
+		if ok and path.Status == Enum.PathStatus.Success then
+			for _, wp in ipairs(path:GetWaypoints()) do
+				if not state.autoRun then break end
+				if wp.Action == Enum.PathWaypointAction.Jump then
+					hum.Jump = true
+				end
+				hum:MoveTo(wp.Position)
+				hum.MoveToFinished:Wait()
+			end
+		else
+			hum:MoveTo(goalPos)
+			hum.MoveToFinished:Wait()
+		end
+
+		-- เปิดโหมด 1 อัตโนมัติหลังเข้ากลางลู่วิ่ง
+		if state.autoRun then
+			state.unlockMove = true
+			applyUnlockMove(true)
+		end
+	end
+
+	state.busyWalking = false
+end
+
+-- สร้าง UI
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "TreadmillHelperUI"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.Parent = playerGui
+
+-- ปุ่มลอยเปิด/ปิด (มุมขวาบน ไม่บังจอ)
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Name = "FloatingToggle"
+toggleBtn.Size = UDim2.new(0, 112, 0, 38)
+toggleBtn.Position = UDim2.new(1, -124, 0, 14)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(24, 27, 36)
+toggleBtn.TextColor3 = Color3.fromRGB(245, 247, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 13
+toggleBtn.Text = "UI: ON"
+toggleBtn.Active = true
+toggleBtn.Draggable = true
+toggleBtn.Parent = screenGui
+
+local toggleCorner = Instance.new("UICorner")
+toggleCorner.CornerRadius = UDim.new(0, 10)
+toggleCorner.Parent = toggleBtn
+
+local toggleStroke = Instance.new("UIStroke")
+toggleStroke.Color = Color3.fromRGB(90, 140, 255)
+toggleStroke.Thickness = 1.2
+toggleStroke.Parent = toggleBtn
+
+-- หน้าต่างหลัก (ขนาดพอดีมือถือ/จอแนวนอน ไม่ล้น)
+local panel = Instance.new("Frame")
+panel.Size = UDim2.new(0, 270, 0, 168)
+panel.Position = UDim2.new(1, -284, 0, 60)
+panel.BackgroundColor3 = Color3.fromRGB(17, 20, 28)
+panel.BorderSizePixel = 0
+panel.Active = true
+panel.Draggable = true
+panel.Parent = screenGui
+
+local panelCorner = Instance.new("UICorner")
+panelCorner.CornerRadius = UDim.new(0, 14)
+panelCorner.Parent = panel
+
+local panelStroke = Instance.new("UIStroke")
+panelStroke.Color = Color3.fromRGB(58, 68, 92)
+panelStroke.Thickness = 1
+panelStroke.Parent = panel
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -16, 0, 30)
+title.Position = UDim2.new(0, 10, 0, 6)
+title.BackgroundTransparency = 1
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.Text = "Treadmill Move Helper"
+title.Parent = panel
+
+local function makeBtn(text, yPos)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, -20, 0, 44)
+	b.Position = UDim2.new(0, 10, 0, yPos)
+	b.BackgroundColor3 = Color3.fromRGB(32, 38, 54)
+	b.TextColor3 = Color3.fromRGB(235, 240, 255)
+	b.Font = Enum.Font.GothamSemibold
+	b.TextSize = 12
+	b.TextWrapped = true
+	b.Text = text
+	b.Parent = panel
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 10)
+	c.Parent = b
+	return b
+end
+
+local btnUnlock = makeBtn("1. ปลดล็อคขยับบนลู่วิ่ง: OFF", 44)
+local btnAuto = makeBtn("2. เดินเข้าลู่วิ่ง + ปั๊มวิ่ง: OFF", 98)
+
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Size = UDim2.new(1, -20, 0, 18)
+statusLbl.Position = UDim2.new(0, 10, 1, -22)
+statusLbl.BackgroundTransparency = 1
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.Font = Enum.Font.Gotham
+statusLbl.TextSize = 11
+statusLbl.TextColor3 = Color3.fromRGB(150, 165, 195)
+statusLbl.Text = "Status: Ready"
+statusLbl.Parent = panel
+
+local function refreshUI()
+	btnUnlock.Text = "1. ปลดล็อคขยับบนลู่วิ่ง: " .. (state.unlockMove and "ON" or "OFF")
+	btnUnlock.BackgroundColor3 = state.unlockMove and Color3.fromRGB(36, 120, 82) or Color3.fromRGB(32, 38, 54)
+
+	btnAuto.Text = "2. เดินเข้าลู่วิ่ง + ปั๊มวิ่ง: " .. (state.autoRun and "ON" or "OFF")
+	btnAuto.BackgroundColor3 = state.autoRun and Color3.fromRGB(58, 96, 190) or Color3.fromRGB(32, 38, 54)
+end
+
+toggleBtn.MouseButton1Click:Connect(function()
+	panel.Visible = not panel.Visible
+	toggleBtn.Text = panel.Visible and "UI: ON" or "UI: OFF"
+end)
+
+btnUnlock.MouseButton1Click:Connect(function()
+	state.unlockMove = not state.unlockMove
+	applyUnlockMove(state.unlockMove)
+	statusLbl.Text = state.unlockMove and "Status: Unlocked movement" or "Status: Normal lock"
+	refreshUI()
+end)
+
+btnAuto.MouseButton1Click:Connect(function()
+	state.autoRun = not state.autoRun
+	refreshUI()
+	if state.autoRun then
+		statusLbl.Text = "Status: Walking to center..."
+		task.spawn(walkToTreadmillCenter)
+	else
+		statusLbl.Text = "Status: Stopped auto run"
+	end
+end)
+
+-- ลูปรักษาสถานะปลดล็อค + ปั๊มวิ่งแบบไม่ล็อคตัว
+RunService.Heartbeat:Connect(function()
+	if state.unlockMove then
+		applyUnlockMove(true)
+	end
+	if state.autoRun and not state.busyWalking then
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			-- กระตุ้นการเคลื่อนไหวเบาๆ ให้ปั๊มวิ่งต่อเนื่องโดยยังขยับจอยได้
+			if hum.MoveDirection.Magnitude == 0 then
+				hum:Move(Vector3.new(0, 0, -0.2), true)
+			end
+		end
+	end
+end)
